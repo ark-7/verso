@@ -81,7 +81,8 @@ grouping. Release engineering is documented in [RELEASING.md](RELEASING.md).
 
 ## Quick start
 
-The interactive route:
+First, run `verso config` to choose a provider, add an API key, and set the
+default model. With a provider configured, the interactive route is:
 
 ```bash
 verso session                       # opens a story, or creates one if none exists
@@ -282,7 +283,14 @@ and it does not appear in the rendered screenplay.
 
 ## Configuration
 
+Run `verso config` with no arguments for a guided setup. It asks for the
+provider, API key, model, and writing defaults, saves them, and offers a free
+connectivity check. On later runs the saved values are shown as defaults, so
+pressing Enter keeps them. When output is piped, `verso config` prints the
+effective configuration instead of prompting.
+
 ```bash
+verso config                            # interactive setup wizard
 verso config set provider anthropic     # anthropic | openai | ollama
 verso config set model claude-opus-5-5
 verso config set words_per_chapter 1800
@@ -290,6 +298,11 @@ verso config set ollama_host http://127.0.0.1:11434
 verso config set ollama_model gemma4:cloud
 verso config show
 ```
+
+API keys entered in the wizard are written to the config file (which is kept
+private to your user account on macOS and Linux). Environment variables still
+take precedence, so an existing `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is
+never overridden by the saved value.
 
 Provider and model are global settings: changing them applies to every story
 immediately. Use the per-command `--provider` / `--model` flags for one-off

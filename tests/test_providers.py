@@ -1,3 +1,5 @@
+import types
+
 import pytest
 
 import verso.providers.ollama as ollama
@@ -66,6 +68,120 @@ def test_other_type_errors_are_not_masked():
 
     with pytest.raises(TypeError, match="unexpected keyword"):
         list(provider.stream(GenerationRequest(prompt="Once upon a time.")))
+
+
+def test_openai_streams_chunks_and_sends_expected_params(monkeypatch):
+    pytest.importorskip("openai")
+    from verso.providers.openai import OpenAIProvider
+
+    calls = {}
+
+    class _Completions:
+        def create(self, **kwargs):
+            calls.update(kwargs)
+
+            def chunks():
+                yield types.SimpleNamespace(
+                    choices=[
+                        types.SimpleNamespace(
+                            delta=types.SimpleNamespace(content="Once ")
+                        )
+                    ]
+                )
+                yield types.SimpleNamespace(
+                    choices=[
+                        types.SimpleNamespace(
+                            delta=types.SimpleNamespace(content="upon")
+                        )
+                    ]
+                )
+                yield types.SimpleNamespace(choices=[])
+
+            return chunks()
+
+    class _Client:
+        def __init__(self):
+            self.chat = types.SimpleNamespace(completions=_Completions())
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    provider = OpenAIProvider(config=Config(openai_api_key="test-key"))
+    provider._client = _Client()
+
+    text = provider.complete(
+        GenerationRequest(
+            prompt="Go.", system="You write.", max_tokens=64
+        )
+    )
+
+    assert text == "Once upon"
+    assert calls["model"] == provider.model
+    assert calls["max_completion_tokens"] == 64
+    assert calls["stream"] is True
+    assert calls["messages"] == [
+        {"role": "system", "content": "You write."},
+        {"role": "user", "content": "Go."},
+    ]
+
+
+def test_openai_missing_key_is_explained(monkeypatch):
+    pytest.importorskip("openai")
+    from verso.providers.openai import OpenAIProvider
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with pytest.raises(ProviderError, match="OPENAI_API_KEY"):
+        OpenAIProvider(config=Config())
+
+
+def test_anthropic_streams_and_marks_the_system_prompt_as_cached(monkeypatch):
+    pytest.importorskip("anthropic")
+    from verso.providers.anthropic import AnthropicProvider
+
+    calls = {}
+
+    class _Stream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return False
+
+        @property
+        def text_stream(self):
+            return iter(["Once ", "upon"])
+
+    class _Messages:
+        def stream(self, **kwargs):
+            calls.update(kwargs)
+            return _Stream()
+
+    class _Client:
+        messages = _Messages()
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    provider = AnthropicProvider(config=Config(anthropic_api_key="test-key"))
+    provider._client = _Client()
+
+    text = provider.complete(
+        GenerationRequest(
+            prompt="Go.",
+            system="You write.",
+            max_tokens=64,
+            model="claude-test",
+        )
+    )
+
+    assert text == "Once upon"
+    assert calls["model"] == "claude-test"
+    assert calls["max_tokens"] == 64
+    assert calls["messages"] == [{"role": "user", "content": "Go."}]
+    assert calls["system"] == [
+        {
+            "type": "text",
+            "text": "You write.",
+            "cache_control": {"type": "ephemeral"},
+        }
+    ]
 
 
 def test_ollama_uses_an_installed_model_when_none_is_configured(monkeypatch):

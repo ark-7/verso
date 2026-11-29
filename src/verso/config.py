@@ -60,6 +60,12 @@ def save_config(config: Config) -> Path:
             continue
         lines.append(f"{name} = {_toml_value(value)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    if os.name != "nt":
+        # The file can hold API keys; keep it private to the current user.
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
     return path
 
 

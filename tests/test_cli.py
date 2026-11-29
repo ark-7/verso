@@ -6,7 +6,7 @@ from typer.testing import CliRunner
 
 from verso import cli
 from verso.cli import app
-from verso.config import Config, save_config
+from verso.config import Config, load_config, save_config
 from verso.health import ProviderHealth
 from verso.models import IdeaReview, OutlineEntry
 from verso.providers.base import Provider, ProviderError
@@ -410,6 +410,129 @@ def test_new_guided_requires_a_terminal_without_no_guided(tmp_path, monkeypatch)
 
     assert result.exit_code == 1
     assert "--guided needs a terminal" in _output(result)
+
+
+def test_config_with_no_args_runs_the_interactive_wizard(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+
+    result = runner.invoke(
+        app,
+        ["config"],
+        input="anthropic\nsk-ant-test\nclaude-sonnet-5-5\n1800\n4096\nn\n",
+    )
+
+    assert result.exit_code == 0, _output(result)
+    config = load_config()
+    assert config.provider == "anthropic"
+    assert config.anthropic_api_key == "sk-ant-test"
+    assert config.model == "claude-sonnet-5-5"
+    assert config.words_per_chapter == 1800
+    assert config.max_tokens == 4096
+    output = _output(result)
+    assert "Welcome to Verso" in output
+    assert "sk-ant-test" not in output
+
+
+def test_config_wizard_keeps_existing_values_on_enter(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(
+        Config(
+            provider="openai",
+            model="gpt-4o-mini",
+            openai_api_key="sk-old",
+        )
+    )
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+
+    result = runner.invoke(app, ["config"], input="\n\n\n\n\nn\n")
+
+    assert result.exit_code == 0, _output(result)
+    config = load_config()
+    assert config.provider == "openai"
+    assert config.openai_api_key == "sk-old"
+    assert config.model == "gpt-4o-mini"
+    assert config.words_per_chapter == 1500
+    assert config.max_tokens == 8192
+    assert "Verso configuration" in _output(result)
+
+
+def test_config_wizard_uses_the_new_provider_default_when_switching(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(provider="anthropic", model="claude-opus-5-5"))
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    result = runner.invoke(app, ["config"], input="openai\n\n\n\n\nn\n")
+
+    assert result.exit_code == 0, _output(result)
+    config = load_config()
+    assert config.provider == "openai"
+    assert config.model == "gpt-4o-mini"
+
+
+def test_config_wizard_discovers_ollama_models(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    monkeypatch.setattr(
+        cli,
+        "list_local_models",
+        lambda host: [
+            OllamaModel(name="gemma4:e4b", cloud=False),
+            OllamaModel(name="mistral-large-4", cloud=False),
+        ],
+    )
+    monkeypatch.setattr(cli, "list_cloud_models", lambda: [])
+
+    result = runner.invoke(
+        app, ["config"], input="ollama\n\n2\n1200\n4096\nn\n"
+    )
+
+    assert result.exit_code == 0, _output(result)
+    config = load_config()
+    assert config.provider == "ollama"
+    assert config.ollama_model == "mistral-large-4"
+    assert config.words_per_chapter == 1200
+
+
+def test_config_without_a_terminal_shows_the_effective_config(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(provider="ollama", ollama_model="gemma4:e4b"))
+    monkeypatch.setattr(cli, "_is_interactive", lambda: False)
+
+    result = runner.invoke(app, ["config"])
+
+    assert result.exit_code == 0, _output(result)
+    output = _output(result)
+    assert "provider" in output
+    assert "gemma4:e4b" in output
+    assert "edit interactively" in output
+
+
+def test_config_wizard_cancel_leaves_the_file_untouched(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(provider="openai", model="gpt-4o-mini"))
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+
+    result = runner.invoke(app, ["config"], input="")
+
+    assert result.exit_code == 1
+    assert "Configuration cancelled" in _output(result)
+    assert load_config().provider == "openai"
+
+
+def test_config_show_still_works_as_a_subcommand(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(provider="anthropic", model="claude-opus-5-5"))
+
+    result = runner.invoke(app, ["config", "show"])
+
+    assert result.exit_code == 0, _output(result)
+    assert "claude-opus-5-5" in _output(result)
 
 
 def test_ambiguous_story_fails_with_candidates(tmp_path, monkeypatch):

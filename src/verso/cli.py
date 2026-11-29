@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from contextlib import contextmanager
@@ -61,7 +62,10 @@ app = typer.Typer(
     no_args_is_help=True,
     help="A terminal co-writer for long-form fiction.",
 )
-config_app = typer.Typer(no_args_is_help=True, help="Read and write user config.")
+config_app = typer.Typer(
+    no_args_is_help=False,
+    help="Read and write user config. Run without a subcommand to edit it interactively.",
+)
 app.add_typer(config_app, name="config")
 
 
@@ -1014,11 +1018,121 @@ def providers_command() -> None:
     )
 
 
-@config_app.command("show")
-def config_show() -> None:
-    """Show the effective configuration."""
-    config = load_config()
-    console.print(f"[dim]{escape(str(config_path()))}[/dim]")
+_ENV_KEY_VARS = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+}
+_KEY_HINTS = {
+    "anthropic": "Create a key at https://console.anthropic.com/settings/keys",
+    "openai": "Create a key at https://platform.openai.com/api-keys",
+}
+_KEY_FIELDS = {
+    "anthropic": "anthropic_api_key",
+    "openai": "openai_api_key",
+}
+_MODEL_EXAMPLES = {
+    "anthropic": "Examples: claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5",
+    "openai": "Examples: gpt-4o-mini, gpt-4o",
+    "ollama": "Examples: gemma4:cloud, or any model installed locally",
+}
+_PROVIDER_LABELS = {
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+    "ollama": "Ollama",
+}
+
+
+def _default_model(provider: str) -> str:
+    return next(
+        (model for name, model, _ in provider_status() if name == provider),
+        "",
+    )
+
+
+def _ask_provider(config: Config) -> str:
+    installed = {name: ok for name, _, ok in provider_status()}
+    console.print(
+        "[dim]anthropic → Claude models, openai → GPT models, "
+        "ollama → local or Ollama Cloud models.[/dim]"
+    )
+    while True:
+        answer = typer.prompt(
+            "Provider [anthropic/openai/ollama]", default=config.provider
+        ).strip().lower()
+        if answer in PROVIDERS:
+            if not installed.get(answer, True):
+                console.print(
+                    f"[yellow]{answer} SDK is not installed.[/yellow] "
+                    f"Install it with `pip install 'verso-cli[{answer}]'`."
+                )
+            return answer
+        console.print(f"[red]Choose one of: {', '.join(PROVIDERS)}.[/red]")
+
+
+def _ask_int(label: str, default: int, minimum: int) -> int:
+    while True:
+        answer = typer.prompt(label, default=str(default)).strip()
+        try:
+            value = int(answer)
+        except ValueError:
+            console.print("[red]Enter a whole number.[/red]")
+            continue
+        if value < minimum:
+            console.print(f"[red]Use a value of at least {minimum}.[/red]")
+            continue
+        return value
+
+
+def _ask_api_key(config: Config, provider: str) -> None:
+    field = _KEY_FIELDS[provider]
+    env_var = _ENV_KEY_VARS[provider]
+    saved = getattr(config, field)
+    if os.environ.get(env_var):
+        console.print(
+            f"[dim]{env_var} is set in the environment and takes precedence "
+            "over the config file.[/dim]"
+        )
+    if not saved and not os.environ.get(env_var):
+        console.print(f"[dim]{_KEY_HINTS[provider]}[/dim]")
+    hint = "Enter keeps the saved key" if saved else "Enter skips"
+    key = typer.prompt(
+        f"{_PROVIDER_LABELS[provider]} API key ({hint})",
+        default="",
+        hide_input=True,
+    ).strip()
+    if key:
+        setattr(config, field, key)
+        console.print(f"[green]Saved[/green] {field}.")
+    elif not saved and not os.environ.get(env_var):
+        console.print(
+            f"[yellow]No key saved.[/yellow] Add one later with "
+            f"`verso config set {field} <key>` or export {env_var}."
+        )
+
+
+def _ask_model(provider: str, current: str | None) -> str:
+    console.print(f"[dim]{_MODEL_EXAMPLES[provider]}[/dim]")
+    default = current or _default_model(provider)
+    answer = typer.prompt(
+        f"{_PROVIDER_LABELS[provider]} model", default=default
+    ).strip()
+    return answer or default
+
+
+def _ask_ollama_settings(config: Config) -> None:
+    host = typer.prompt("Ollama host", default=config.ollama_host).strip()
+    config.ollama_host = (host or config.ollama_host).rstrip("/")
+    try:
+        chosen = _prompt_ollama_model(config)
+    except ProviderError as exc:
+        console.print(f"[yellow]{exc}[/yellow]")
+        fallback = config.ollama_model or _default_model("ollama")
+        chosen = typer.prompt("Ollama model", default=fallback).strip()
+    if chosen:
+        config.ollama_model = chosen
+
+
+def _print_config_table(config: Config) -> None:
     table = Table(box=None)
     table.add_column("Key", style="bold")
     table.add_column("Value")
@@ -1031,6 +1145,101 @@ def config_show() -> None:
             shown = escape(str(value))
         table.add_row(key, shown)
     console.print(table)
+
+
+def _print_provider_health(config: Config, provider: str) -> None:
+    try:
+        with console.status("Checking connectivity...", spinner="dots"):
+            result = check_providers(config, only=provider, probe=False)[0]
+    except Exception as exc:  # a setup wizard should never crash on a check
+        console.print(
+            f"[yellow]Could not check connectivity:[/yellow] {escape(str(exc))}"
+        )
+        return
+    style = (
+        "green"
+        if result.status == "ready"
+        else "yellow" if result.status == "degraded" else "red"
+    )
+    detail = f" — {escape(result.detail)}" if result.detail else ""
+    console.print(
+        f"{result.name}: [{style}]{escape(result.status)}[/]{detail}"
+    )
+    if result.usable:
+        console.print(
+            "[dim]Run `verso healthcheck --probe` to verify inference.[/dim]"
+        )
+
+
+def _config_wizard() -> None:
+    first_run = not config_path().is_file()
+    config = load_config()
+    console.print(
+        Panel(
+            "Connect Verso to a model provider. Press Enter to accept the "
+            "value shown in brackets.\n\n"
+            "[dim]Keys are stored in the config file. Environment variables "
+            "take precedence.[/dim]",
+            title="Welcome to Verso" if first_run else "Verso configuration",
+            border_style="cyan",
+            padding=(1, 2),
+        )
+    )
+
+    previous_provider = config.provider
+    provider = _ask_provider(config)
+    config.provider = provider
+    if provider == "ollama":
+        _ask_ollama_settings(config)
+    else:
+        _ask_api_key(config, provider)
+        # A model id from another provider is not a useful default.
+        current_model = config.model if provider == previous_provider else None
+        config.model = _ask_model(provider, current_model)
+
+    config.words_per_chapter = _ask_int(
+        "Words per chapter", config.words_per_chapter, minimum=100
+    )
+    config.max_tokens = _ask_int(
+        "Max output tokens per request", config.max_tokens, minimum=256
+    )
+
+    try:
+        saved = save_config(config)
+    except OSError as exc:
+        console.print(f"[red]Could not save config:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from None
+    console.print(f"[green]Saved[/green] {escape(str(saved))}")
+    _print_config_table(config)
+
+    if typer.confirm("Check connectivity now? (free)", default=True):
+        _print_provider_health(config, provider)
+
+
+@config_app.callback(invoke_without_command=True)
+def config_main(ctx: typer.Context) -> None:
+    """Configure Verso interactively, or show the config when piped."""
+    if ctx.invoked_subcommand is not None:
+        return
+    if not _is_interactive():
+        config_show()
+        console.print(
+            "[dim]Run `verso config` in a terminal to edit interactively.[/dim]"
+        )
+        return
+    try:
+        _config_wizard()
+    except (KeyboardInterrupt, EOFError, typer.Abort):
+        console.print("\n[yellow]Configuration cancelled.[/yellow]")
+        raise typer.Exit(code=1) from None
+
+
+@config_app.command("show")
+def config_show() -> None:
+    """Show the effective configuration."""
+    config = load_config()
+    console.print(f"[dim]{escape(str(config_path()))}[/dim]")
+    _print_config_table(config)
     console.print(
         "[dim]Env vars take precedence: ANTHROPIC_API_KEY, OPENAI_API_KEY[/dim]"
     )
