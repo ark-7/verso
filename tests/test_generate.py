@@ -1,5 +1,6 @@
 import pytest
 
+from verso.config import Config, save_config
 from verso.generate import (
     GenerationError,
     accept_review_suggestions,
@@ -305,3 +306,38 @@ def test_accept_review_suggestions_rejects_unknown_numbers(tmp_path):
 
     with pytest.raises(GenerationError, match="does not exist"):
         accept_review_suggestions(project, [4])
+
+
+def test_config_max_tokens_caps_every_request(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(max_tokens=512, temperature=0.2))
+    project = _project(tmp_path)
+
+    outline_provider = FakeProvider(["1. The Storm — A crossing goes wrong.\n"])
+    generate_outline(project, outline_provider, chapters=1)
+    assert outline_provider.requests[0].max_tokens == 512
+    assert outline_provider.requests[0].temperature == 0.2
+
+    review_provider = FakeProvider(["What works\nStrong premise."])
+    review_idea(project, review_provider)
+    assert review_provider.requests[0].max_tokens == 512
+    assert review_provider.requests[0].temperature == 0.2
+
+    write_provider = FakeProvider(["Mara rowed."])
+    write_chapter(project, write_provider, 1, words=100)
+    assert write_provider.requests[0].max_tokens == 512
+    assert write_provider.requests[0].temperature == 0.2
+
+
+def test_write_chapter_links_to_the_previous_chapter_by_number_with_gaps(tmp_path):
+    project = _project(
+        tmp_path,
+        entries=[OutlineEntry(title=f"Chapter {n}") for n in range(1, 5)],
+    )
+    project.add_chapter(1, "One", "Chapter one text.")
+    project.add_chapter(3, "Three", "Chapter three ends here.")
+    provider = FakeProvider(["Chapter four."])
+
+    write_chapter(project, provider, 4, words=100)
+
+    assert "Chapter three ends here." in provider.requests[0].prompt

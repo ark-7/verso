@@ -9,7 +9,7 @@ import sys
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Optional
+from typing import Optional, get_args
 
 import typer
 from rich.console import Console
@@ -20,10 +20,12 @@ from rich.text import Text
 
 from . import __version__
 from .config import (
+    MODEL_FIELDS,
     PROVIDERS,
     Config,
     config_path,
     load_config,
+    model_for,
     save_config,
 )
 from .export.fountain import write_fountain
@@ -288,9 +290,7 @@ def _provider(name: Optional[str], model: Optional[str]) -> Provider:
     # which made later `verso config set provider ...` changes appear ignored.
     config = load_config()
     provider_name = (name or config.provider).strip().lower()
-    if provider_name == "ollama" and not (
-        model or config.ollama_model or config.model
-    ):
+    if provider_name == "ollama" and not (model or model_for(config, "ollama")):
         chosen = _prompt_ollama_model(config)
         config.ollama_model = chosen
         try:
@@ -1137,6 +1137,9 @@ def _print_config_table(config: Config) -> None:
     table.add_column("Key", style="bold")
     table.add_column("Value")
     for key, value in config.model_dump().items():
+        if key == "model" and value is None:
+            # Legacy key, migrated into the active provider's own field.
+            continue
         if key.endswith("_api_key"):
             shown = "[green]set[/green]" if value else "[dim]not set[/dim]"
         elif value is None:
@@ -1186,16 +1189,17 @@ def _config_wizard() -> None:
         )
     )
 
-    previous_provider = config.provider
     provider = _ask_provider(config)
     config.provider = provider
     if provider == "ollama":
         _ask_ollama_settings(config)
     else:
         _ask_api_key(config, provider)
-        # A model id from another provider is not a useful default.
-        current_model = config.model if provider == previous_provider else None
-        config.model = _ask_model(provider, current_model)
+        # Each provider keeps its own model, so switching never reuses another
+        # provider's model id as the default.
+        current_model = model_for(config, provider)
+        chosen = _ask_model(provider, current_model)
+        setattr(config, MODEL_FIELDS[provider], chosen)
 
     config.words_per_chapter = _ask_int(
         "Words per chapter", config.words_per_chapter, minimum=100
@@ -1245,10 +1249,34 @@ def config_show() -> None:
     )
 
 
+def _parse_config_value(key: str, value: str) -> object:
+    annotation = Config.model_fields[key].annotation
+    types = set(get_args(annotation)) | {annotation}
+    if bool in types:
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if int in types:
+        try:
+            return int(value)
+        except ValueError:
+            err_console.print(f"[red]Error:[/red] {key} must be an integer.")
+            raise typer.Exit(code=2) from None
+    if float in types:
+        try:
+            return float(value)
+        except ValueError:
+            err_console.print(f"[red]Error:[/red] {key} must be a number.")
+            raise typer.Exit(code=2) from None
+    return value
+
+
 @config_app.command("set")
 def config_set(key: str, value: str) -> None:
     """Set a config value, e.g. `verso config set provider ollama`."""
     config = load_config()
+    if key == "model":
+        # `model` targets the active provider's own model field, so switching
+        # providers later never carries this model across.
+        key = MODEL_FIELDS.get(config.provider.strip().lower(), "model")
     if key not in Config.model_fields:
         err_console.print(
             f"[red]Error:[/red] Unknown key {key!r}. "
@@ -1264,17 +1292,15 @@ def config_set(key: str, value: str) -> None:
             )
             raise typer.Exit(code=2)
 
-    annotation = Config.model_fields[key].annotation
-    if annotation is bool:
-        parsed: object = value.lower() in {"1", "true", "yes", "on"}
-    elif annotation is int:
-        try:
-            parsed = int(value)
-        except ValueError:
-            err_console.print(f"[red]Error:[/red] {key} must be an integer.")
-            raise typer.Exit(code=2) from None
-    else:
-        parsed = value
+    parsed = _parse_config_value(key, value)
+    if key == "temperature" and not 0.0 <= float(parsed) <= 2.0:
+        err_console.print(
+            "[red]Error:[/red] temperature must be between 0 and 2."
+        )
+        raise typer.Exit(code=2)
+    if key in {"max_tokens", "ollama_num_ctx"} and int(parsed) < 256:
+        err_console.print(f"[red]Error:[/red] {key} must be at least 256.")
+        raise typer.Exit(code=2)
 
     setattr(config, key, parsed)
     save_config(config)

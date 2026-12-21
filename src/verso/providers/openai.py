@@ -24,6 +24,7 @@ class OpenAIProvider(Provider):
             ) from exc
 
         self._openai = openai
+        self._temperature = config.temperature if config else None
         key = os.environ.get("OPENAI_API_KEY") or (
             config.openai_api_key if config else None
         )
@@ -41,12 +42,20 @@ class OpenAIProvider(Provider):
         messages.append({"role": "user", "content": request.prompt})
 
         try:
-            stream = self._client.chat.completions.create(
-                model=request.model or self.model,
-                messages=messages,
-                max_completion_tokens=request.max_tokens,
-                stream=True,
+            kwargs: dict[str, object] = {
+                "model": request.model or self.model,
+                "messages": messages,
+                "max_completion_tokens": request.max_tokens,
+                "stream": True,
+            }
+            temperature = (
+                request.temperature
+                if request.temperature is not None
+                else self._temperature
             )
+            if temperature is not None:
+                kwargs["temperature"] = temperature
+            stream = self._client.chat.completions.create(**kwargs)
             for chunk in stream:
                 if not chunk.choices:
                     continue

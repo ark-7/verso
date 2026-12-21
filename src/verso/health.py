@@ -13,7 +13,13 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from .config import PROVIDERS, Config, anthropic_api_key, openai_api_key
+from .config import (
+    PROVIDERS,
+    Config,
+    anthropic_api_key,
+    model_for,
+    openai_api_key,
+)
 from .providers.anthropic import AnthropicProvider
 from .providers.base import GenerationRequest, ProviderError
 from .providers.ollama import (
@@ -104,7 +110,7 @@ def _available_models_detail(model: str, models: list[str]) -> str:
 
 
 def _check_anthropic(config: Config, *, probe: bool) -> ProviderHealth:
-    model = config.model or AnthropicProvider.default_model
+    model = model_for(config, "anthropic") or AnthropicProvider.default_model
     if not _available("anthropic"):
         return ProviderHealth(
             "anthropic",
@@ -207,7 +213,7 @@ def _check_anthropic(config: Config, *, probe: bool) -> ProviderHealth:
 
 
 def _check_openai(config: Config, *, probe: bool) -> ProviderHealth:
-    model = config.model or OpenAIProvider.default_model
+    model = model_for(config, "openai") or OpenAIProvider.default_model
     if not _available("openai"):
         return ProviderHealth(
             "openai",
@@ -316,7 +322,7 @@ def _check_ollama(config: Config, *, probe: bool) -> ProviderHealth:
 
     cloud = list_cloud_models(timeout=5.0)
     version = _ollama_version(config.ollama_host)
-    model = config.ollama_model or config.model
+    model = model_for(config, "ollama")
     if not model:
         model = local[0].name if local else (cloud[0].name if cloud else "")
 

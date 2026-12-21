@@ -310,3 +310,95 @@ def test_generic_model_still_applies_to_ollama(tmp_path, monkeypatch):
     provider = get_provider()
 
     assert provider.model == "gemma4:e4b"
+
+
+def test_legacy_model_key_migrates_to_the_configured_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        'provider = "openai"\nmodel = "gpt-4o"\n', encoding="utf-8"
+    )
+
+    from verso.config import load_config, model_for
+
+    config = load_config()
+
+    assert config.openai_model == "gpt-4o"
+    assert config.model is None
+    assert model_for(config, "openai") == "gpt-4o"
+    assert model_for(config, "anthropic") is None
+
+
+def test_provider_models_are_kept_separate():
+    from verso.config import model_for
+
+    config = Config(provider="anthropic", anthropic_model="claude-opus-5-5")
+
+    assert model_for(config, "anthropic") == "claude-opus-5-5"
+    assert model_for(config, "openai") is None
+    assert model_for(config, "ollama") is None
+
+
+class _FakeOllamaStream:
+    status_code = 200
+    text = ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def read(self):
+        return b""
+
+    def iter_lines(self):
+        yield '{"message": {"content": "Hi"}}'
+
+
+def _capture_ollama_payload(monkeypatch):
+    captured = {}
+
+    def fake_stream(method, url, json=None, timeout=None):
+        captured.update(json)
+        return _FakeOllamaStream()
+
+    monkeypatch.setattr(ollama.httpx, "stream", fake_stream)
+    monkeypatch.setattr(OllamaProvider, "_installed_models", lambda self: ["m"])
+    return captured
+
+
+def test_ollama_payload_derives_a_context_window_and_uses_temperature(monkeypatch):
+    captured = _capture_ollama_payload(monkeypatch)
+    provider = OllamaProvider(model="m", config=Config(temperature=0.3))
+
+    text = provider.complete(
+        GenerationRequest(prompt="Hello", system="System.", max_tokens=512)
+    )
+
+    assert text == "Hi"
+    options = captured["options"]
+    assert options["temperature"] == 0.3
+    assert options["num_ctx"] == 4096
+
+
+def test_ollama_context_window_grows_with_a_long_prompt(monkeypatch):
+    captured = _capture_ollama_payload(monkeypatch)
+    provider = OllamaProvider(model="m", config=Config())
+
+    provider.complete(
+        GenerationRequest(prompt="x" * 60_000, max_tokens=2000)
+    )
+
+    options = captured["options"]
+    assert options["temperature"] == 0.8  # provider default when unset
+    assert options["num_ctx"] >= 17_000
+    assert options["num_ctx"] % 2048 == 0
+
+
+def test_ollama_context_window_can_be_overridden(monkeypatch):
+    captured = _capture_ollama_payload(monkeypatch)
+    provider = OllamaProvider(model="m", config=Config(ollama_num_ctx=8192))
+
+    provider.complete(GenerationRequest(prompt="Hello", max_tokens=512))
+
+    assert captured["options"]["num_ctx"] == 8192

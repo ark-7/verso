@@ -39,6 +39,7 @@ class AnthropicProvider(Provider):
             ) from exc
 
         self._anthropic = anthropic
+        self._temperature = config.temperature if config is not None else None
         key = (
             anthropic_api_key(config)
             if config is not None
@@ -53,6 +54,13 @@ class AnthropicProvider(Provider):
             "max_tokens": request.max_tokens,
             "messages": [{"role": "user", "content": request.prompt}],
         }
+        temperature = (
+            request.temperature
+            if request.temperature is not None
+            else self._temperature
+        )
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         if request.system:
             kwargs["system"] = [
                 {

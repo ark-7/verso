@@ -155,6 +155,7 @@ class OllamaProvider(Provider):
         super().__init__(model)
         host = config.ollama_host if config else "http://127.0.0.1:11434"
         self.host = host.rstrip("/")
+        self._config = config
         self._read_timeout = read_timeout
         self._explicit_model = model is not None
         if not self._explicit_model:
@@ -190,21 +191,44 @@ class OllamaProvider(Provider):
             f"Run `ollama pull {self.model}` or pass `--model <name>`."
         )
 
+    def _num_ctx(self, request: GenerationRequest) -> int:
+        """Pick a context window that fits the prompt and the output budget.
+
+        Ollama's default window is often 4096 tokens, which silently truncates
+        the story bible plus a full chapter. Round up to the next 2048 tokens.
+        """
+        if self._config is not None and self._config.ollama_num_ctx:
+            return int(self._config.ollama_num_ctx)
+        prompt_tokens = (len(request.system) + len(request.prompt)) // 4
+        needed = prompt_tokens + request.max_tokens + 512
+        return max(4096, ((needed + 2047) // 2048) * 2048)
+
     def stream(self, request: GenerationRequest) -> Iterator[str]:
         messages = []
         if request.system:
             messages.append({"role": "system", "content": request.system})
         messages.append({"role": "user", "content": request.prompt})
 
+        options: dict[str, object] = {
+            "num_predict": request.max_tokens,
+            "num_ctx": self._num_ctx(request),
+            # Local models need a nudge toward prose variety.
+            "temperature": (
+                request.temperature
+                if request.temperature is not None
+                else (
+                    self._config.temperature
+                    if self._config is not None
+                    and self._config.temperature is not None
+                    else 0.8
+                )
+            ),
+        }
         payload = {
             "model": request.model or self._resolve_model(),
             "messages": messages,
             "stream": True,
-            "options": {
-                "num_predict": request.max_tokens,
-                # Local models need a nudge toward prose variety.
-                "temperature": 0.8,
-            },
+            "options": options,
         }
         timeout = httpx.Timeout(
             connect=10.0, read=self._read_timeout, write=30.0, pool=10.0

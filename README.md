@@ -292,10 +292,15 @@ effective configuration instead of prompting.
 ```bash
 verso config                            # interactive setup wizard
 verso config set provider anthropic     # anthropic | openai | ollama
-verso config set model claude-opus-5-5
+verso config set model claude-opus-5-5  # sets the active provider's model
+verso config set anthropic_model claude-opus-5-5
+verso config set openai_model gpt-4o
 verso config set words_per_chapter 1800
+verso config set max_tokens 8192
+verso config set temperature 0.8        # unset keeps the provider default
 verso config set ollama_host http://127.0.0.1:11434
 verso config set ollama_model gemma4:cloud
+verso config set ollama_num_ctx 8192
 verso config show
 ```
 
@@ -305,13 +310,28 @@ take precedence, so an existing `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is
 never overridden by the saved value.
 
 Provider and model are global settings: changing them applies to every story
-immediately. Use the per-command `--provider` / `--model` flags for one-off
-overrides.
+immediately. Each provider keeps its own model (`anthropic_model`,
+`openai_model`, `ollama_model`), so switching provider never sends one
+provider's model id to another; `config set model` writes the active provider's
+field. Config files from older versions that use a single `model = ...` key are
+migrated automatically on load. Use the per-command `--provider` / `--model`
+flags for one-off overrides.
+
+`max_tokens` caps the output budget of every request (outline, review, and
+chapter). Chapter requests ask for roughly `words * 2.2 + 800` tokens and are
+clamped to this value — raise it if you write very long chapters. `temperature`
+is optional: unset uses each provider's default (0.8 for Ollama).
 
 On the first Ollama run with no model set, Verso searches the local daemon and
 the Ollama Cloud catalog, then asks whether to use local or cloud models and
-which one. The choice is saved as `ollama_model`, kept separate from the generic
-`model` so it never leaks into the Anthropic or OpenAI providers.
+which one. The choice is saved as `ollama_model`, kept separate from the other
+providers' models so it never leaks into Anthropic or OpenAI. Ollama requests
+derive a context window that fits the story bible, prompt, and output budget
+(rounded up to the next 2048 tokens); set `ollama_num_ctx` to override it when
+you want a smaller or larger window.
+
+If `config.toml` cannot be parsed, Verso prints a warning to stderr and falls
+back to defaults instead of silently ignoring your edits.
 
 Cloud models use a `:cloud` suffix (for example `gemma4:cloud`) and are proxied
 by your local Ollama daemon. Run `ollama signin` once to enable them; the model

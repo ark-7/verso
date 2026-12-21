@@ -6,7 +6,7 @@ both cloud SDKs.
 
 from __future__ import annotations
 
-from ..config import PROVIDERS, load_config
+from ..config import PROVIDERS, load_config, model_for
 from .base import GenerationRequest, Provider, ProviderError
 
 
@@ -17,18 +17,22 @@ def get_provider(name: str | None = None, model: str | None = None) -> Provider:
     if name == "anthropic":
         from .anthropic import AnthropicProvider
 
-        return AnthropicProvider(model=model or config.model, config=config)
+        return AnthropicProvider(
+            model=model or model_for(config, "anthropic"), config=config
+        )
     if name == "openai":
         from .openai import OpenAIProvider
 
-        return OpenAIProvider(model=model or config.model, config=config)
+        return OpenAIProvider(
+            model=model or model_for(config, "openai"), config=config
+        )
     if name == "ollama":
         from .ollama import OllamaProvider
 
         # `ollama_model` is written by the local-vs-cloud prompt. Keeping it
         # separate stops an Ollama model name leaking into a cloud provider.
         return OllamaProvider(
-            model=model or config.ollama_model or config.model, config=config
+            model=model or model_for(config, "ollama"), config=config
         )
     raise ProviderError(
         f"Unknown provider {name!r}. Choose one of: {', '.join(PROVIDERS)}."

@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 
+from .config import load_config
 from .models import IdeaReview, OutlineEntry, WritingMode
 from .prompts import (
     EDITOR_SYSTEM,
@@ -27,6 +28,13 @@ DEFAULT_CHAPTER_WORDS = 1500
 
 class GenerationError(Exception):
     """A user-facing generation problem (bad chapter number, empty output...)."""
+
+
+def _max_output_tokens(natural: int, cap: int | None) -> int:
+    """Clamp a request's natural output budget to config.max_tokens."""
+    if cap is None:
+        return max(256, int(natural))
+    return max(256, min(int(natural), int(cap)))
 
 
 def chapter_word_target(
@@ -71,12 +79,16 @@ def generate_outline(
     *,
     chapters: int = 10,
     premise: str = "",
-    max_tokens: int = 2000,
+    max_tokens: int | None = None,
 ) -> list[OutlineEntry]:
+    config = load_config()
     request = GenerationRequest(
         prompt=outline_prompt(project.meta, chapters, premise),
         system=_system(project.meta, EDITOR_SYSTEM, include_outline=False),
-        max_tokens=max_tokens,
+        max_tokens=_max_output_tokens(
+            max_tokens if max_tokens is not None else 2000, config.max_tokens
+        ),
+        temperature=config.temperature,
     )
     text = provider.complete(request)
     entries = parse_outline(text)
@@ -121,9 +133,9 @@ def write_chapter(
     if force:
         # A renamed chapter, or a mode switch, would otherwise leave a stale
         # file with the same chapter number behind.
-        for chapter in project.chapters():
-            if chapter.number == number and chapter.path != path:
-                chapter.path.unlink(missing_ok=True)
+        for stale in project.chapter_files(number):
+            if stale != path:
+                stale.unlink(missing_ok=True)
 
     previous_tail = ""
     previous_title = ""
@@ -141,6 +153,7 @@ def write_chapter(
             previous_title = previous_entry.title
             previous_summary = previous_entry.summary
 
+    config = load_config()
     request = GenerationRequest(
         prompt=chapter_prompt(
             meta,
@@ -153,7 +166,8 @@ def write_chapter(
             words=words,
         ),
         system=_system(meta, _writer_system(meta)),
-        max_tokens=min(16384, int(words * 2.2) + 800),
+        max_tokens=_max_output_tokens(int(words * 2.2) + 800, config.max_tokens),
+        temperature=config.temperature,
     )
 
     heading = project.chapter_heading(number, entry.title)
@@ -199,17 +213,21 @@ def review_idea(
     provider: Provider,
     *,
     premise: str = "",
-    max_tokens: int = 1400,
+    max_tokens: int | None = None,
 ) -> IdeaReview:
     """Ask the editor to review the author's idea.
 
     The result is stored as advice. Nothing in the story bible changes until the
     author accepts a specific suggestion.
     """
+    config = load_config()
     request = GenerationRequest(
         prompt=review_prompt(project.meta, premise),
         system=_system(project.meta, REVIEWER_SYSTEM, include_outline=False),
-        max_tokens=max_tokens,
+        max_tokens=_max_output_tokens(
+            max_tokens if max_tokens is not None else 1400, config.max_tokens
+        ),
+        temperature=config.temperature,
     )
     text = provider.complete(request).strip()
     if not text:

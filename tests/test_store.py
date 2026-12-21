@@ -1,6 +1,6 @@
 import pytest
 
-from verso.models import OutlineEntry
+from verso.models import OutlineEntry, WritingMode
 from verso.store import AmbiguousStoryError, StoryError, StoryProject
 
 
@@ -86,6 +86,22 @@ def test_next_chapter_number_handles_gaps(tmp_path):
 
     assert project.next_chapter_number() == 4
     assert [chapter.number for chapter in project.chapters()] == [1, 3]
+    assert project.chapter(3).number == 3
+    with pytest.raises(StoryError, match="does not exist"):
+        project.chapter(2)
+
+
+def test_duplicate_chapter_numbers_prefer_the_current_mode(tmp_path):
+    project = StoryProject.create(tmp_path / "story", title="T")
+    project.add_chapter(1, "One", "Markdown prose.")
+    project.meta.mode = WritingMode.screenplay
+    project.save_meta()
+    project.add_chapter(1, "One", "INT. ROOM - DAY\n\nAction.")
+
+    chapters = project.chapters()
+
+    assert [chapter.path.suffix for chapter in chapters] == [".fountain"]
+    assert project.chapter(1).body.startswith("INT. ROOM")
 
 
 def test_discover_finds_stories_up_to_two_levels(tmp_path):

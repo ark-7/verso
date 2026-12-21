@@ -483,12 +483,7 @@ def _write_chapter_interactive(
 ) -> None:
     entry = project.meta.outline[number - 1]
     target = _chapter_words(project, number)
-    target_path = project.chapter_path_for(number, entry.title)
-    if force:
-        # A renamed chapter would otherwise leave two files with the same number.
-        for chapter in project.chapters():
-            if chapter.number == number and chapter.path != target_path:
-                chapter.path.unlink(missing_ok=True)
+    # write_chapter(force=True) removes any stale file with this number.
 
     console.print(f"\n[bold]Chapter {number}: {escape(entry.title)}[/bold]")
     console.print(

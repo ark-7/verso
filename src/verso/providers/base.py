@@ -17,6 +17,7 @@ class GenerationRequest:
     system: str = ""
     model: str | None = None
     max_tokens: int = 8192
+    temperature: float | None = None
 
 
 class Provider(ABC):

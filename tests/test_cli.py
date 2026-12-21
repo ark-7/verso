@@ -6,7 +6,7 @@ from typer.testing import CliRunner
 
 from verso import cli
 from verso.cli import app
-from verso.config import Config, load_config, save_config
+from verso.config import Config, load_config, model_for, save_config
 from verso.health import ProviderHealth
 from verso.models import IdeaReview, OutlineEntry
 from verso.providers.base import Provider, ProviderError
@@ -426,7 +426,7 @@ def test_config_with_no_args_runs_the_interactive_wizard(tmp_path, monkeypatch):
     config = load_config()
     assert config.provider == "anthropic"
     assert config.anthropic_api_key == "sk-ant-test"
-    assert config.model == "claude-sonnet-5-5"
+    assert config.anthropic_model == "claude-sonnet-5-5"
     assert config.words_per_chapter == 1800
     assert config.max_tokens == 4096
     output = _output(result)
@@ -451,7 +451,7 @@ def test_config_wizard_keeps_existing_values_on_enter(tmp_path, monkeypatch):
     config = load_config()
     assert config.provider == "openai"
     assert config.openai_api_key == "sk-old"
-    assert config.model == "gpt-4o-mini"
+    assert config.openai_model == "gpt-4o-mini"
     assert config.words_per_chapter == 1500
     assert config.max_tokens == 8192
     assert "Verso configuration" in _output(result)
@@ -470,7 +470,9 @@ def test_config_wizard_uses_the_new_provider_default_when_switching(
     assert result.exit_code == 0, _output(result)
     config = load_config()
     assert config.provider == "openai"
-    assert config.model == "gpt-4o-mini"
+    assert config.openai_model == "gpt-4o-mini"
+    # The Anthropic model stays in its own slot for a later switch back.
+    assert config.anthropic_model == "claude-opus-5-5"
 
 
 def test_config_wizard_discovers_ollama_models(tmp_path, monkeypatch):
@@ -547,3 +549,57 @@ def test_ambiguous_story_fails_with_candidates(tmp_path, monkeypatch):
     assert "Multiple stories found nearby" in output
     assert "Story A" in output
     assert "Story B" in output
+
+
+def test_config_set_model_targets_the_active_provider_and_never_leaks(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(provider="anthropic"))
+
+    result = runner.invoke(app, ["config", "set", "model", "claude-sonnet-5-5"])
+    assert result.exit_code == 0, _output(result)
+    config = load_config()
+    assert config.anthropic_model == "claude-sonnet-5-5"
+    assert config.openai_model is None
+
+    result = runner.invoke(app, ["config", "set", "provider", "openai"])
+    assert result.exit_code == 0, _output(result)
+    config = load_config()
+    assert config.provider == "openai"
+    # Switching providers must not hand the Anthropic model to OpenAI.
+    assert model_for(config, "openai") is None
+    assert model_for(config, "anthropic") == "claude-sonnet-5-5"
+
+
+def test_config_set_parses_temperature_and_validates_bounds(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config())
+
+    result = runner.invoke(app, ["config", "set", "temperature", "0.6"])
+    assert result.exit_code == 0, _output(result)
+    assert load_config().temperature == 0.6
+
+    result = runner.invoke(app, ["config", "set", "temperature", "3"])
+    assert result.exit_code == 2
+    assert "between 0 and 2" in _output(result)
+
+    result = runner.invoke(app, ["config", "set", "max_tokens", "10"])
+    assert result.exit_code == 2
+    assert "at least 256" in _output(result)
+
+
+def test_corrupt_config_warns_and_falls_back_to_defaults(tmp_path, monkeypatch, capsys):
+    from verso import config as config_module
+
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_text("provider = [", encoding="utf-8")
+
+    config = config_module.load_config()
+
+    assert config.provider == "anthropic"
+    err = capsys.readouterr().err
+    assert "Warning" in err
+    assert "config.toml" in err

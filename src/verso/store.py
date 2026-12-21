@@ -273,13 +273,39 @@ class StoryProject:
         return sorted(paths)
 
     def chapters(self) -> list[Chapter]:
-        chapters = []
+        """Written chapters, one per number, ordered by chapter number.
+
+        A story can briefly hold two files with the same number (for example
+        after a mode switch). The file matching the story's current writing
+        mode wins, so numbering gaps never shift chapters onto the wrong index.
+        """
+        paths: dict[int, Path] = {}
         for position, path in enumerate(self.chapter_paths(), start=1):
             number = _number_from_name(path.name) or position
+            current = paths.get(number)
+            if current is None:
+                paths[number] = path
+            elif (
+                current.suffix != self.chapter_suffix
+                and path.suffix == self.chapter_suffix
+            ):
+                paths[number] = path
+
+        chapters = []
+        for number in sorted(paths):
+            path = paths[number]
             text = path.read_text(encoding="utf-8")
             title, body = _split_heading(text, number)
             chapters.append(Chapter(number, path, title, body, text))
         return chapters
+
+    def chapter_files(self, number: int) -> list[Path]:
+        """Every chapter file on disk whose filename carries `number`."""
+        return [
+            path
+            for path in self.chapter_paths()
+            if _number_from_name(path.name) == number
+        ]
 
     def next_chapter_number(self) -> int:
         numbers = [_number_from_name(path.name) for path in self.chapter_paths()]
@@ -287,9 +313,10 @@ class StoryProject:
 
     def chapter(self, number: int) -> Chapter:
         chapters = self.chapters()
-        if number < 1 or number > len(chapters):
-            raise StoryError(f"Chapter {number} does not exist (1–{len(chapters)}).")
-        return chapters[number - 1]
+        for chapter in chapters:
+            if chapter.number == number:
+                return chapter
+        raise StoryError(f"Chapter {number} does not exist (1–{len(chapters)}).")
 
     def chapter_path_for(self, number: int, title: str) -> Path:
         return self.chapters_dir / f"{number:03d}-{slugify(title)}{self.chapter_suffix}"
