@@ -34,6 +34,7 @@ from .export.pdf import render_pdf
 from .generate import (
     GenerationError,
     accept_review_suggestions,
+    chapter_budget_warning,
     chapter_word_target,
     clear_accepted_suggestions,
     generate_outline,
@@ -695,6 +696,8 @@ def write(
             f"[dim]Writing ~{target:,} words with {llm.name}/{llm.model}. "
             "Ctrl-C keeps the partial text.[/dim]\n"
         )
+        if warning := chapter_budget_warning(target):
+            console.print(f"[yellow]Note:[/yellow] {escape(warning)}\n")
 
         def emit(token: str) -> None:
             if stream:
@@ -859,19 +862,29 @@ def _show_chapters(project: StoryProject) -> None:
         return
 
     written = {chapter.number: chapter for chapter in project.chapters()}
+    partials = project.partials()
     table = Table(box=None, pad_edge=False)
     table.add_column("#", justify="right", style="dim")
     table.add_column("Chapter", style="bold")
     table.add_column("Status", justify="right")
     for number, entry in enumerate(meta.outline, start=1):
         chapter = written.get(number)
-        status = (
-            f"[green]{chapter.words:,} words[/green]"
-            if chapter
-            else "[dim]not written[/dim]"
-        )
+        if chapter:
+            status = f"[green]{chapter.words:,} words[/green]"
+        elif number in partials:
+            status = (
+                f"[yellow]partial · {project.partial_words(number):,} words[/yellow]"
+            )
+        else:
+            status = "[dim]not written[/dim]"
         table.add_row(str(number), escape(entry.title), status)
     console.print(table)
+    drafts = project.draft_files()
+    if drafts:
+        console.print(
+            f"[dim]{len(drafts)} archived draft(s) saved in "
+            f"{escape(str(project.drafts_dir))}.[/dim]"
+        )
 
 
 def _show_story_overview(projects: list[StoryProject]) -> None:

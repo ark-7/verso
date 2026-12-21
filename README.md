@@ -132,6 +132,7 @@ the-ferryman/
 ├── chapters/
 │   ├── 001-the-storm.md
 │   └── 002-the-shore.md
+├── drafts/             # partials archived when a chapter is retried
 └── exports/
     ├── the-ferryman.md
     └── the-ferryman.pdf
@@ -319,8 +320,11 @@ flags for one-off overrides.
 
 `max_tokens` caps the output budget of every request (outline, review, and
 chapter). Chapter requests ask for roughly `words * 2.2 + 800` tokens and are
-clamped to this value — raise it if you write very long chapters. `temperature`
-is optional: unset uses each provider's default (0.8 for Ollama).
+clamped to this value — raise it if you write very long chapters. When the cap
+would clamp a chapter below its word target, `verso write` and the session
+print a note with the suggested `max_tokens` value instead of truncating
+silently. `temperature` is optional: unset uses each provider's default (0.8
+for Ollama).
 
 On the first Ollama run with no model set, Verso searches the local daemon and
 the Ollama Cloud catalog, then asks whether to use local or cloud models and
@@ -410,7 +414,10 @@ Design choices worth knowing:
   added as guidance.
 - **Resumable generation.** Tokens stream straight into `NNN-title.md.part`.
   Ctrl-C keeps the partial chapter (the prompt tells you so), and a failed call
-  never leaves a half-written file under the final name.
+  never leaves a half-written file under the final name. Unfinished partials
+  show up as `partial · N words` in `verso list` and the session plan, and
+  retrying a chapter archives the earlier partial to `drafts/` (timestamped)
+  instead of overwriting it.
 - **PDF without dependencies.** ReportLab is pure Python, so there is no LaTeX,
   GTK, or headless Chromium to install. If you want better typography later,
   Typst or Pandoc can be added as optional export backends.

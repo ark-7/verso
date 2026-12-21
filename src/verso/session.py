@@ -28,6 +28,7 @@ from .export.pdf import render_pdf
 from .generate import (
     GenerationError,
     accept_review_suggestions,
+    chapter_budget_warning,
     chapter_word_target,
     generate_outline,
     review_idea,
@@ -235,6 +236,7 @@ def _show_outline(project: StoryProject) -> None:
         return
 
     written = {chapter.number: chapter for chapter in project.chapters()}
+    partials = project.partials()
     table = Table(box=None, pad_edge=False)
     table.add_column("#", justify="right", style="dim")
     table.add_column("Chapter", style="bold", overflow="fold")
@@ -244,11 +246,14 @@ def _show_outline(project: StoryProject) -> None:
     table.add_column("Status", justify="right")
     for number, entry in enumerate(meta.outline, start=1):
         chapter = written.get(number)
-        status = (
-            f"[green]{chapter.words:,} words[/green]"
-            if chapter
-            else "[dim]not written[/dim]"
-        )
+        if chapter:
+            status = f"[green]{chapter.words:,} words[/green]"
+        elif number in partials:
+            status = (
+                f"[yellow]partial · {project.partial_words(number):,} words[/yellow]"
+            )
+        else:
+            status = "[dim]not written[/dim]"
         target = f"{_chapter_words(project, number):,}"
         if entry.words:
             target = f"[bold]{target}[/bold]"
@@ -274,6 +279,12 @@ def _show_progress(project: StoryProject) -> None:
     planned = len(project.meta.outline)
     if planned:
         console.print(f"\n[dim]{done}/{planned} planned chapters written.[/dim]")
+    drafts = project.draft_files()
+    if drafts:
+        console.print(
+            f"[dim]{len(drafts)} archived draft(s) saved in "
+            f"{escape(str(project.drafts_dir))}.[/dim]"
+        )
 
 
 # ----------------------------------------------------------------- characters
@@ -490,6 +501,8 @@ def _write_chapter_interactive(
         f"[dim]Writing ~{target:,} words with {escape(llm.name)}/"
         f"{escape(llm.model)}. Ctrl-C keeps the partial text.[/dim]\n"
     )
+    if warning := chapter_budget_warning(target):
+        console.print(f"[yellow]Note:[/yellow] {escape(warning)}\n")
 
     def emit(token: str) -> None:
         sys.stdout.write(token)

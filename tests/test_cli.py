@@ -603,3 +603,48 @@ def test_corrupt_config_warns_and_falls_back_to_defaults(tmp_path, monkeypatch, 
     err = capsys.readouterr().err
     assert "Warning" in err
     assert "config.toml" in err
+
+
+def test_list_shows_partial_chapters_and_archived_drafts(tmp_path, monkeypatch):
+    project = StoryProject.create(tmp_path / "story", title="The Ferryman")
+    project.meta.outline = [OutlineEntry(title="The Storm")]
+    project.save_meta()
+    part = project.chapters_dir / "001-the-storm.md.part"
+    part.write_text(
+        "# Chapter 1: The Storm\n\nMara rowed into the dark.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(project.root)
+
+    result = runner.invoke(app, ["list"])
+    output = _output(result)
+    assert result.exit_code == 0, output
+    flat = " ".join(output.split())
+    assert "partial · 5 words" in flat
+
+    project.archive_partial(part)
+    result = runner.invoke(app, ["list"])
+    output = _output(result)
+    assert result.exit_code == 0, output
+    flat = " ".join(output.split())
+    assert "partial ·" not in flat
+    assert "not written" in flat
+    assert "archived draft" in flat
+
+
+def test_write_warns_when_max_tokens_caps_the_chapter(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config(max_tokens=512))
+    project = StoryProject.create(tmp_path / "story", title="The Ferryman")
+    project.meta.outline = [OutlineEntry(title="The Storm")]
+    project.save_meta()
+    monkeypatch.setattr(cli, "_provider", lambda *args: _FakeProvider())
+
+    result = runner.invoke(
+        app, ["write", "--story", str(project.root), "--words", "100"]
+    )
+
+    assert result.exit_code == 0, _output(result)
+    flat = " ".join(_output(result).split())
+    assert "caps this chapter" in flat
+    assert "verso config set max_tokens 1020" in flat

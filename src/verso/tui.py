@@ -30,6 +30,7 @@ from .export.pdf import render_pdf
 from .generate import (
     GenerationError,
     accept_review_suggestions,
+    chapter_budget_warning,
     chapter_word_target,
     clear_accepted_suggestions,
     generate_outline,
@@ -228,6 +229,7 @@ def _fountain_preview(text: str) -> Text:
 
 def _outline_table(project: StoryProject) -> Table:
     written = {chapter.number: chapter for chapter in project.chapters()}
+    partials = project.partials()
     table = Table(box=None, pad_edge=False)
     table.add_column("#", justify="right", style="dim")
     table.add_column("Chapter", style="bold")
@@ -239,17 +241,22 @@ def _outline_table(project: StoryProject) -> Table:
     for number, entry in enumerate(project.meta.outline, start=1):
         chapter = written.get(number)
         target = chapter_word_target(project, number, fallback=fallback)
+        if chapter:
+            status = Text(f"{chapter.words:,} words", style="green")
+        elif number in partials:
+            status = Text(
+                f"partial · {project.partial_words(number):,} words",
+                style="yellow",
+            )
+        else:
+            status = Text("not written", style="dim")
         table.add_row(
             str(number),
             Text(entry.title),
             Text(entry.summary) or Text("-", style="dim"),
             Text(entry.direction) or Text("-", style="dim"),
             Text(f"{target:,}", style="bold" if entry.words else ""),
-            (
-                Text(f"{chapter.words:,} words", style="green")
-                if chapter
-                else Text("not written", style="dim")
-            ),
+            status,
         )
     return table
 
@@ -1464,6 +1471,8 @@ class VersoApp(App):
         target = chapter_word_target(
             self.project, number, fallback=load_config().words_per_chapter
         )
+        if warning := chapter_budget_warning(target):
+            self._log(Text(warning, style="yellow"))
         self._stream_text = ""
         self._stream_sent = 0
         self.query_one("#stream-box").add_class("visible")

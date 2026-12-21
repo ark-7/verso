@@ -104,6 +104,39 @@ def test_duplicate_chapter_numbers_prefer_the_current_mode(tmp_path):
     assert project.chapter(1).body.startswith("INT. ROOM")
 
 
+def test_partial_helpers_track_and_archive_partials(tmp_path):
+    project = StoryProject.create(tmp_path / "story", title="T")
+    part = project.chapters_dir / "001-the-storm.md.part"
+    part.write_text("# Chapter 1: The Storm\n\nMara rowed.\n", encoding="utf-8")
+
+    assert project.partial_for(1) == part
+    assert project.partial_words(1) == 2
+
+    archived = project.archive_partial(part)
+
+    assert not part.exists()
+    assert archived.parent == project.drafts_dir
+    assert archived.name.startswith("001-the-storm-")
+    assert archived.suffix == ".md"
+    assert "Mara rowed." in archived.read_text(encoding="utf-8")
+    assert project.partial_for(1) is None
+    assert project.draft_files() == [archived]
+
+
+def test_archiving_a_second_partial_never_overwrites_the_first(tmp_path):
+    project = StoryProject.create(tmp_path / "story", title="T")
+    part = project.chapters_dir / "001-one.md.part"
+    part.write_text("first attempt", encoding="utf-8")
+    first = project.archive_partial(part)
+    part.write_text("second attempt", encoding="utf-8")
+    second = project.archive_partial(part)
+
+    assert first != second
+    assert "first attempt" in first.read_text(encoding="utf-8")
+    assert "second attempt" in second.read_text(encoding="utf-8")
+    assert len(project.draft_files()) == 2
+
+
 def test_discover_finds_stories_up_to_two_levels(tmp_path):
     StoryProject.create(tmp_path / "one", title="One")
     StoryProject.create(tmp_path / "group" / "two", title="Two")

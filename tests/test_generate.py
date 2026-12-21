@@ -4,6 +4,7 @@ from verso.config import Config, save_config
 from verso.generate import (
     GenerationError,
     accept_review_suggestions,
+    chapter_budget_warning,
     chapter_word_target,
     clear_accepted_suggestions,
     generate_outline,
@@ -341,3 +342,35 @@ def test_write_chapter_links_to_the_previous_chapter_by_number_with_gaps(tmp_pat
     write_chapter(project, provider, 4, words=100)
 
     assert "Chapter three ends here." in provider.requests[0].prompt
+
+
+def test_chapter_budget_warning_only_when_max_tokens_clamps(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSO_CONFIG_DIR", str(tmp_path / "config"))
+    save_config(Config())
+    assert chapter_budget_warning(100) is None
+
+    save_config(Config(max_tokens=512))
+    warning = chapter_budget_warning(100)
+
+    assert warning is not None
+    assert warning.startswith("config.max_tokens (512)")
+    assert "1020" in warning
+    assert "verso config set max_tokens 1020" in warning
+
+
+def test_retrying_a_chapter_archives_the_previous_partial(tmp_path):
+    project = _project(tmp_path)
+
+    with pytest.raises(ProviderError, match="boom"):
+        write_chapter(project, FailingProvider(["Mara rowed."]), 1, words=100)
+    assert len(project.partial_paths()) == 1
+
+    chapter = write_chapter(
+        project, FakeProvider(["A fresh chapter."]), 1, words=100
+    )
+
+    assert chapter.body == "A fresh chapter."
+    assert project.partial_paths() == []
+    drafts = project.draft_files()
+    assert len(drafts) == 1
+    assert "Mara rowed." in drafts[0].read_text(encoding="utf-8")

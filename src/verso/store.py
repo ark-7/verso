@@ -19,6 +19,7 @@ from .models import StoryMeta, WritingMode
 META_FILE = "story.json"
 CHAPTERS_DIR = "chapters"
 EXPORTS_DIR = "exports"
+DRAFTS_DIR = "drafts"
 CHAPTER_SUFFIXES = (".md", ".fountain")
 
 
@@ -252,6 +253,10 @@ class StoryProject:
         return self.root / EXPORTS_DIR
 
     @property
+    def drafts_dir(self) -> Path:
+        return self.root / DRAFTS_DIR
+
+    @property
     def chapter_suffix(self) -> str:
         """The canonical extension for new chapters in this story's mode."""
         return (
@@ -306,6 +311,68 @@ class StoryProject:
             for path in self.chapter_paths()
             if _number_from_name(path.name) == number
         ]
+
+    # ---------------------------------------------------------------- partials
+    def partial_paths(self) -> list[Path]:
+        """Incomplete chapter files left behind by an interrupted generation."""
+        if not self.chapters_dir.is_dir():
+            return []
+        return sorted(self.chapters_dir.glob("*.part"))
+
+    def partial_files(self, number: int) -> list[Path]:
+        """Partial files whose filename carries `number`."""
+        return [
+            path
+            for path in self.partial_paths()
+            if _number_from_name(path.name) == number
+        ]
+
+    def partials(self) -> dict[int, Path]:
+        """Map chapter number -> newest partial file for that chapter."""
+        result: dict[int, Path] = {}
+        for path in self.partial_paths():
+            number = _number_from_name(path.name)
+            if number is None:
+                continue
+            current = result.get(number)
+            if current is None or path.stat().st_mtime >= current.stat().st_mtime:
+                result[number] = path
+        return result
+
+    def partial_for(self, number: int) -> Path | None:
+        return self.partials().get(number)
+
+    def partial_words(self, number: int) -> int:
+        """Word count of the partial prose for a chapter, or 0 if none."""
+        path = self.partial_for(number)
+        if path is None:
+            return 0
+        text = path.read_text(encoding="utf-8", errors="replace")
+        _, body = _split_heading(text, number)
+        return len(body.split())
+
+    def archive_partial(self, path: Path) -> Path:
+        """Move a partial chapter into drafts/ so a retry never destroys it."""
+        drafts = self.drafts_dir
+        drafts.mkdir(parents=True, exist_ok=True)
+        name = path.name
+        if name.endswith(".part"):
+            name = name[: -len(".part")]
+        base = Path(name)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        candidate = drafts / f"{base.stem}-{stamp}{base.suffix}"
+        counter = 2
+        while candidate.exists():
+            candidate = drafts / f"{base.stem}-{stamp}-{counter}{base.suffix}"
+            counter += 1
+        os.replace(path, candidate)
+        return candidate
+
+    def draft_files(self) -> list[Path]:
+        """Partial chapters archived by earlier retries."""
+        if not self.drafts_dir.is_dir():
+            return []
+        return sorted(path for path in self.drafts_dir.iterdir() if path.is_file())
 
     def next_chapter_number(self) -> int:
         numbers = [_number_from_name(path.name) for path in self.chapter_paths()]

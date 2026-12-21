@@ -37,6 +37,28 @@ def _max_output_tokens(natural: int, cap: int | None) -> int:
     return max(256, min(int(natural), int(cap)))
 
 
+def _chapter_natural_tokens(words: int) -> int:
+    return max(256, int(words * 2.2) + 800)
+
+
+def chapter_budget_warning(words: int) -> str | None:
+    """Warn when config.max_tokens clamps a chapter below its word target.
+
+    Returns a user-facing message, or None when the full budget fits.
+    """
+    config = load_config()
+    natural = _chapter_natural_tokens(words)
+    capped = _max_output_tokens(natural, config.max_tokens)
+    if capped >= natural:
+        return None
+    return (
+        f"config.max_tokens ({config.max_tokens}) caps this chapter at "
+        f"{capped:,} output tokens, below the ~{words:,}-word target, so the "
+        "text may stop early. Raise it with "
+        f"`verso config set max_tokens {natural}`."
+    )
+
+
 def chapter_word_target(
     project: StoryProject,
     number: int,
@@ -166,9 +188,15 @@ def write_chapter(
             words=words,
         ),
         system=_system(meta, _writer_system(meta)),
-        max_tokens=_max_output_tokens(int(words * 2.2) + 800, config.max_tokens),
+        max_tokens=_max_output_tokens(
+            _chapter_natural_tokens(words), config.max_tokens
+        ),
         temperature=config.temperature,
     )
+
+    # Never let a retry truncate an earlier partial: keep it under drafts/.
+    for stale_partial in project.partial_files(number):
+        project.archive_partial(stale_partial)
 
     heading = project.chapter_heading(number, entry.title)
     tmp = path.with_name(path.name + ".part")
